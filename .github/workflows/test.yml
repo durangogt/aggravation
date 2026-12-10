@@ -22,7 +22,7 @@ jobs:
       
       - name: Run tests with coverage
         run: |
-          pytest test_game_engine.py -v --cov=game_engine --cov-report=term-missing
+          pytest -v --ignore=test_mobile_browsers.py --cov=game_engine --cov-report=term-missing
       
       - name: Run integration tests
         run: |

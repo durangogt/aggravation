@@ -60,8 +60,11 @@ def simulate_single_game(verbose=False):
                 if verbose:
                     print("  Could not move from home")
         else:
-            # Move marble on board
-            result = game.execute_move(1, move_choice, dice_roll)
+            # Move marble on board (take the first option: normal track move
+            # when there is one, otherwise the first shortcut)
+            options = game.get_move_options(1, move_choice, dice_roll)
+            result = game.execute_move(1, move_choice, dice_roll,
+                                       destination=options[0]['destination'])
             if result['success']:
                 if verbose:
                     print(f"  Moved marble {move_choice} from {result['old_position']} to {result['new_position']}")
@@ -71,6 +74,8 @@ def simulate_single_game(verbose=False):
         
         # Check for win after each move
         if game.check_win_condition(1):
+            game.game_over = True
+            game.winner = 1
             if verbose:
                 print(f"\n🎉 Game over! Player 1 wins in {moves_count} moves!")
             break

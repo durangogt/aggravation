@@ -68,6 +68,39 @@ PLAYER_HOME_STRETCHES = {
 BLANK = '.'
 SPOT = '#'
 
+# ---------------------------------------------------------------------------
+# Shortcuts (issue #39)
+# ---------------------------------------------------------------------------
+# Star holes are the four outer corners of the cross, listed in clockwise order.
+# Each one is also the last star a player passes before turning into their
+# final home, so it doubles as that player's "home star".
+STAR_HOLES = [(11, 1), (29, 6), (19, 15), (1, 10)]
+CENTER_HOLE = (15, 8)
+PLAYER_HOME_STARS = {1: (11, 1), 2: (29, 6), 3: (19, 15), 4: (1, 10)}
+
+# Route labels returned by AggravationGame.get_move_options()
+ROUTE_TRACK = 'track'            # normal clockwise move (incl. home stretch)
+ROUTE_SHORTCUT = 'shortcut'      # used the star-to-star shortcut for 1+ steps
+ROUTE_CENTER = 'center'          # ended the move in the center hole
+ROUTE_CENTER_EXIT = 'center_exit'  # rolled a 1 to leave the center for a star
+_ROUTE_ORDER = {ROUTE_TRACK: 0, ROUTE_SHORTCUT: 1, ROUTE_CENTER: 2, ROUTE_CENTER_EXIT: 3}
+
+
+def is_star_hole(position) -> bool:
+    """True if position is one of the four star (shortcut) holes."""
+    return tuple(position) in STAR_HOLES if position else False
+
+
+def is_center_hole(position) -> bool:
+    """True if position is the center (super shortcut) hole."""
+    return tuple(position) == CENTER_HOLE if position else False
+
+
+def get_next_star_hole(position) -> Tuple[int, int]:
+    """Next star hole clockwise from a star hole."""
+    idx = STAR_HOLES.index(tuple(position))
+    return STAR_HOLES[(idx + 1) % len(STAR_HOLES)]
+
 
 class AggravationGame:
     """
@@ -434,125 +467,202 @@ class AggravationGame:
         final_home = PLAYER_FINAL_HOMES.get(player, [])
         return position in final_home
     
-    def is_valid_move(self, player: int, marble_idx: int, dice_roll: int) -> bool:
+    def _next_track_step(self, player: int, position: Tuple[int, int]) -> Optional[Tuple[int, int]]:
         """
-        Check if a move is valid for the given player's marble.
-        
+        One clockwise step for a player's marble, following the player's home
+        stretch and final home when the marble is on them.
+
+        Returns None when the step is impossible (overshooting the last final
+        home spot, or stepping off the track from the center hole).
+        """
+        pdata = self._get_player_data(player)
+        if position == CENTER_HOLE:
+            return None  # the center is a dead end; only a roll of 1 leaves it
+        try:
+            if position in pdata['final_home'] or position in pdata['home_stretch']:
+                return self.get_next_home_position(player, position[0], position[1])
+            return self.get_next_position(position[0], position[1])
+        except (ValueError, AssertionError):
+            return None
+
+    def get_move_options(self, player: int, marble_idx: int, dice_roll: int) -> List[Dict]:
+        """
+        Every legal destination for one marble with this roll, including the
+        star-hole and center-hole shortcuts.
+
+        Rules implemented (standard Aggravation):
+          * Star holes: a marble that STARTS its move on a star hole (it got
+            there by exact count on an earlier turn, or by leaving the center)
+            may move clockwise from star to star, each star counting as one
+            space. It may leave the stars at any star and finish the roll on
+            the normal track. It may not go past its own home star (the star
+            just before its home stretch); from there it heads home.
+          * Center hole: counts as one space beyond any star hole. A move that
+            is on a star hole with exactly one step left may end in the center
+            instead of continuing. A marble in the center can only leave with a
+            roll of exactly 1, moving to any star hole.
+          * A marble may never land on or pass over one of its own marbles.
+            Landing on an opponent (outside final home) aggravates it.
+
         Args:
             player: Player number (1-4)
             marble_idx: Index of marble in player's marble array (0-3)
             dice_roll: Number rolled on die
-            
+
         Returns:
-            True if move is valid, False otherwise
+            List of dicts, one per distinct destination:
+            {'destination': (x, y), 'path': [(x, y), ...], 'route': str}
+            ``path`` lists every hole visited, ending at destination. Ordered
+            normal track move first, then shortcut, center entry, center exit.
         """
         try:
             pdata = self._get_player_data(player)
         except ValueError:
-            return False
-        
+            return []
         marbles = pdata['marbles']
-        end_home = pdata['end_home']
-        home_stretch = pdata['home_stretch']
-        final_home = pdata['final_home']
-        start_pos = marbles[marble_idx] if marble_idx < len(marbles) else None
-        
-        # Can't move if marble position is None (not on board)
-        if start_pos is None or start_pos == (None, None):
-            return False
-        
-        # Check if marble is already in final home - can still move within home
-        in_final_home = start_pos in final_home
-        
-        coords = start_pos
-        for move in range(dice_roll):
-            # Determine next position based on whether we're in/entering home
-            if in_final_home or coords in home_stretch:
-                # Use home path
-                try:
-                    coords = self.get_next_home_position(player, coords[0], coords[1])
-                    in_final_home = coords in final_home
-                except (ValueError, AssertionError):
-                    # Can't move past end of home - invalid move (overshot)
-                    return False
-            else:
-                coords = self.get_next_position(coords[0], coords[1])
-                # Check if we just entered home stretch
-                if coords in home_stretch:
-                    in_final_home = False  # Not in final home yet, but on home stretch
-            
-            # Check if this position is occupied by player's own marble
-            if coords in marbles or coords in end_home:
-                return False  # Can't jump own marbles or land on occupied home spot
-        
-        return True
-    
-    def execute_move(self, player: int, marble_idx: int, dice_roll: int) -> Dict:
+        if not (0 <= marble_idx < len(marbles)) or dice_roll < 1:
+            return []
+        start = marbles[marble_idx]
+        if start is None or start == (None, None):
+            return []
+
+        # Spots the moving marble may not land on or pass over
+        blocked = {m for i, m in enumerate(marbles)
+                   if i != marble_idx and m is not None and m != (None, None)}
+        home_star = PLAYER_HOME_STARS[player]
+        found = []
+
+        if start == CENTER_HOLE:
+            if dice_roll == 1:
+                for star in STAR_HOLES:
+                    if star not in blocked:
+                        found.append({'destination': star, 'path': [star],
+                                      'route': ROUTE_CENTER_EXIT})
+            return found
+
+        def walk(pos, path, steps_left, on_star_ring, used_ring):
+            if steps_left == 0:
+                found.append({'destination': pos, 'path': path,
+                              'route': ROUTE_SHORTCUT if used_ring else ROUTE_TRACK})
+                return
+            # Center hole: one space beyond any star hole
+            if steps_left == 1 and pos in STAR_HOLES and CENTER_HOLE not in blocked:
+                found.append({'destination': CENTER_HOLE, 'path': path + [CENTER_HOLE],
+                              'route': ROUTE_CENTER})
+            # Star-to-star shortcut (never past the player's own home star)
+            if on_star_ring and pos in STAR_HOLES and pos != home_star:
+                nxt = get_next_star_hole(pos)
+                if nxt not in blocked:
+                    walk(nxt, path + [nxt], steps_left - 1, True, True)
+            # Normal track / home stretch step
+            nxt = self._next_track_step(player, pos)
+            if nxt is not None and nxt not in blocked:
+                walk(nxt, path + [nxt], steps_left - 1, False, used_ring)
+
+        walk(start, [], dice_roll, start in STAR_HOLES, False)
+
+        # Keep one option per destination, preferring the plain track route
+        found.sort(key=lambda o: _ROUTE_ORDER[o['route']])
+        options, seen = [], set()
+        for opt in found:
+            if opt['destination'] not in seen:
+                seen.add(opt['destination'])
+                options.append(opt)
+        return options
+
+    def is_valid_move(self, player: int, marble_idx: int, dice_roll: int) -> bool:
+        """
+        Check if a marble has at least one legal move with this roll
+        (normal track or shortcut).
+
+        Args:
+            player: Player number (1-4)
+            marble_idx: Index of marble in player's marble array (0-3)
+            dice_roll: Number rolled on die
+
+        Returns:
+            True if move is valid, False otherwise
+        """
+        return len(self.get_move_options(player, marble_idx, dice_roll)) > 0
+
+    def execute_move(self, player: int, marble_idx: int, dice_roll: int,
+                     destination: Optional[Tuple[int, int]] = None) -> Dict:
         """
         Execute a move and update game state.
-        
+
         Args:
             player: Player number (1-4)
             marble_idx: Index of marble to move (0-3)
             dice_roll: Number of spaces to move
-            
+            destination: Which option from get_move_options() to take. When
+                omitted, the normal track move is used; if there is none and
+                exactly one shortcut option exists, that one is used.
+
         Returns:
             Dictionary with move result:
             {
                 'success': bool,
                 'old_position': tuple,
                 'new_position': tuple,
+                'path': list of holes visited,
+                'route': route label,
                 'aggravated_opponent': bool,
                 'entered_home': bool,
-                'message': str
+                'message': str,
+                'options': list (only when a destination choice is required)
             }
         """
         result = {
             'success': False,
             'old_position': None,
             'new_position': None,
+            'path': [],
+            'route': None,
             'aggravated_opponent': False,
             'entered_home': False,
             'message': ''
         }
-        
+
         try:
             pdata = self._get_player_data(player)
         except ValueError:
             result['message'] = f'Invalid player: {player}'
             return result
-        
+
         marbles = pdata['marbles']
-        home_stretch = pdata['home_stretch']
         final_home = pdata['final_home']
         start_pos = pdata['start_pos']
         old_pos = marbles[marble_idx]
-        
+
         if old_pos is None or old_pos == (None, None):
             result['message'] = 'Marble not on board'
             return result
-        
-        # Validate move
-        if not self.is_valid_move(player, marble_idx, dice_roll):
+
+        options = self.get_move_options(player, marble_idx, dice_roll)
+        if not options:
             result['message'] = "Invalid move - can't jump own marbles"
             return result
-        
-        # Execute the move - track if we're in/entering home
-        coords = old_pos
-        in_final_home = coords in final_home
-        
-        for move in range(dice_roll):
-            # Determine next position based on whether we're in/entering home
-            if in_final_home or coords in home_stretch:
-                # Use home path
-                coords = self.get_next_home_position(player, coords[0], coords[1])
-                in_final_home = coords in final_home
+
+        if destination is not None:
+            destination = tuple(destination)
+            chosen = next((o for o in options if o['destination'] == destination), None)
+            if chosen is None:
+                result['message'] = f'Invalid move - {destination} is not reachable'
+                result['options'] = options
+                return result
+        else:
+            track = [o for o in options if o['route'] == ROUTE_TRACK]
+            if track:
+                chosen = track[0]
+            elif len(options) == 1:
+                chosen = options[0]
             else:
-                coords = self.get_next_position(coords[0], coords[1])
-                # Check if we just entered home stretch
-                if coords in home_stretch:
-                    in_final_home = False
-        
+                result['message'] = 'Choose a destination'
+                result['options'] = options
+                return result
+
+        coords = chosen['destination']
+
         # Check for aggravation - is there an opponent marble at destination?
         # (Must check BEFORE updating our marble position)
         if coords not in final_home:  # Can't aggravate in safe zone (final home)
@@ -566,40 +676,45 @@ class AggravationGame:
                     'marble_idx': opp_marble_idx,
                     'from_position': opp_old_pos
                 }
-        
+
         # Update marble position
         marbles[marble_idx] = coords
         self._set_end(player, coords)
-        
-        # Track if marble entered final home
+
+        # Keep end_home (marbles resting in final home) in step with marbles.
+        # A marble moving deeper into final home must free its old spot, or the
+        # stale entry blocks the remaining marbles and nobody can ever win.
+        end_home = self._get_end_home(player)
+        if old_pos in final_home and old_pos in end_home:
+            end_home[end_home.index(old_pos)] = (None, None)
         if coords in final_home:
             result['entered_home'] = True
-            # Update end_home tracking
-            end_home = self._get_end_home(player)
             for i, pos in enumerate(end_home):
                 if pos == (None, None):
                     end_home[i] = coords
                     break
-        
+
         # Check if marble is on start position
         if coords == start_pos:
             self._set_start_occupied(player, True)
         elif old_pos == start_pos:
             self._set_start_occupied(player, False)
-        
+
         result['success'] = True
         result['old_position'] = old_pos
         result['new_position'] = coords
-        
+        result['path'] = list(chosen['path'])
+        result['route'] = chosen['route']
+
         # Build message with aggravation info if applicable
         if result['aggravated_opponent']:
             agg_info = result['aggravated_info']
             result['message'] = f'Moved marble from {old_pos} to {coords} - Aggravated Player {agg_info["player"]}!'
         else:
             result['message'] = f'Moved marble from {old_pos} to {coords}'
-        
+
         return result
-    
+
     def get_valid_moves(self, player: int, dice_roll: int) -> List[int]:
         """
         Get list of valid marble indices that can be moved.
@@ -737,48 +852,43 @@ class AggravationGame:
     def remove_from_home(self, player: int) -> bool:
         """
         Remove one marble from player's home and place on start position.
-        
+
+        The marble goes into slot len(home) as before, unless that slot still
+        holds a marble on the board (possible after an aggravated marble came
+        back home); then it takes a free slot instead of overwriting it.
+
         Args:
             player: Player number (1-4)
-            
+
         Returns:
             True if marble was removed, False if no marbles in home
         """
+        try:
+            pdata = self._get_player_data(player)
+        except ValueError:
+            return False
+        if len(pdata['home']) < 1:
+            return False
+        marbles = pdata['marbles']
+        free = [i for i, m in enumerate(marbles) if m is None or m == (None, None)]
+        if not free:
+            return False
+        new_home = pdata['home'][:-1]
+        # Keep the usual slot order (4th marble out first) when that slot is free
+        slot = len(new_home) if len(new_home) in free else free[-1]
         if player == 1:
-            if len(self.p1_home) >= 1:
-                self.p1_home = self.p1_home[:-1]
-                marble_idx = len(self.p1_home)
-                self.p1_marbles[marble_idx] = PLAYER_STARTS[1]
-                self.p1_end = PLAYER_STARTS[1]
-                self.p1_start_occupied = True
-                return True
+            self.p1_home = new_home
         elif player == 2:
-            if len(self.p2_home) >= 1:
-                self.p2_home = self.p2_home[:-1]
-                marble_idx = len(self.p2_home)
-                self.p2_marbles[marble_idx] = PLAYER_STARTS[2]
-                self.p2_end = PLAYER_STARTS[2]
-                self.p2_start_occupied = True
-                return True
+            self.p2_home = new_home
         elif player == 3:
-            if len(self.p3_home) >= 1:
-                self.p3_home = self.p3_home[:-1]
-                marble_idx = len(self.p3_home)
-                self.p3_marbles[marble_idx] = PLAYER_STARTS[3]
-                self.p3_end = PLAYER_STARTS[3]
-                self.p3_start_occupied = True
-                return True
+            self.p3_home = new_home
         elif player == 4:
-            if len(self.p4_home) >= 1:
-                self.p4_home = self.p4_home[:-1]
-                marble_idx = len(self.p4_home)
-                self.p4_marbles[marble_idx] = PLAYER_STARTS[4]
-                self.p4_end = PLAYER_STARTS[4]
-                self.p4_start_occupied = True
-                return True
-        
-        return False
-    
+            self.p4_home = new_home
+        marbles[slot] = PLAYER_STARTS[player]
+        self._set_end(player, PLAYER_STARTS[player])
+        self._set_start_occupied(player, True)
+        return True
+
     def to_dict(self, name: str = "Unnamed Save") -> dict:
         """
         Serialize game state to dictionary for JSON export.
@@ -884,7 +994,11 @@ class AggravationGame:
             home = [to_tuple(pos) for pos in pdata.get('home', [])]
             marbles = [to_tuple(pos) for pos in pdata.get('marbles', [(None, None)] * 4)]
             end = to_tuple(pdata.get('end', (None, None)))
-            end_home = [to_tuple(pos) for pos in pdata.get('end_home', [(None, None)] * 4)]
+            # end_home is derived from marbles resting in final home; rebuilding it
+            # heals saves written while end_home could hold stale spots.
+            final_home = PLAYER_FINAL_HOMES[player_num]
+            resting = [m for m in marbles if m in final_home]
+            end_home = resting + [(None, None)] * (4 - len(resting))
             start_occupied = pdata.get('start_occupied', False)
             
             if player_num == 1:

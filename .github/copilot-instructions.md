@@ -138,7 +138,14 @@ export DISPLAY=:99 && python aggravation.py
 - Board coordinates defined in `board_coords.txt`
 - Player starting positions clearly documented in code comments
 - Marble movement uses coordinate system with clockwise progression
-- Star hole and center hole shortcuts implemented
+- Star hole and center hole shortcuts implemented in `game_engine.py` (`get_move_options()`)
+
+### Shortcut rules (engine is the source of truth)
+- Star holes (clockwise): (11,1) → (29,6) → (19,15) → (1,10). Center hole: (15,8).
+- Home stars: P1 (11,1), P2 (29,6), P3 (19,15), P4 (1,10); each is inside that player's home stretch.
+- A marble that starts its move on a star may go star to star (1 space each), leave at any star onto the track, but never past its own home star.
+- The center is one space beyond any star: on a star with exactly 1 step left, the move may end in the center. Leave the center only with a roll of 1, to any star.
+- `execute_move(player, idx, roll, destination=None)`: None = normal track move; pass a destination from `get_move_options()` for a shortcut. UIs must not compute paths themselves; animate `option['path']`.
 
 ## Player Movement Tracking (CRITICAL)
 

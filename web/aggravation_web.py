@@ -9,7 +9,8 @@ from pygame.locals import *
 from game_engine import (
     AggravationGame,
     P1START, P2START, P3START, P4START,
-    PLAYER_STARTS, PLAYER_STARTING_HOMES, PLAYER_FINAL_HOMES, PLAYER_HOME_STRETCHES
+    PLAYER_STARTS, PLAYER_STARTING_HOMES, PLAYER_FINAL_HOMES, PLAYER_HOME_STRETCHES,
+    STAR_HOLES, CENTER_HOLE, ROUTE_TRACK
 )
 
 # How many spaces/pixels wide & tall is the board?
@@ -234,6 +235,8 @@ async def run():
     CLEARERROR2_SURF, CLEARERROR2_RECT = makeText('No marbles in home',    BGCOLOR, BGCOLOR, WINDOWWIDTH - 425, WINDOWHEIGHT - 60)
 
     TURNOVER_SURF, TURNOVER_RECT = makeText('TURN OVER',    TEXTCOLOR, BGCOLOR, WINDOWWIDTH - 425, WINDOWHEIGHT - 60)
+    CHOOSE_SURF, CHOOSE_RECT = makeText('Pick a ringed spot to move to',    TEXTCOLOR, BGCOLOR, WINDOWWIDTH - 425, WINDOWHEIGHT - 60)
+    CLEARCHOOSE_SURF, CLEARCHOOSE_RECT = makeText('Pick a ringed spot to move to',    BGCOLOR, BGCOLOR, WINDOWWIDTH - 425, WINDOWHEIGHT - 60)
     CLEARTURNOVER_SURF, CLEARTURNOVER_RECT = makeText('TURN OVER',    BGCOLOR, BGCOLOR, WINDOWWIDTH - 425, WINDOWHEIGHT - 60)
     
     # Message surfaces dictionary for already rolled
@@ -262,6 +265,7 @@ async def run():
     winner = None
     moves = 0  # Track current dice roll
     has_rolled = False  # Track if current player has already rolled this turn
+    pending_choice = None  # {'marble_pos', 'destinations'} while a shortcut choice is open
 
     DISPLAYSURF.fill(BGCOLOR) # drawing the window
     drawBoard()
@@ -317,6 +321,8 @@ async def run():
             DISPLAYSURF.blit(CLEARERROR_SURF, CLEARERROR_RECT)          # clear 'invalid choice' text
             DISPLAYSURF.blit(CLEARTURNOVER_SURF, CLEARTURNOVER_RECT)    # clear 'TURN OVER' text
             DISPLAYSURF.blit(CLEARERROR2_SURF, CLEARERROR2_RECT)        # clear 'no marbles home' text
+            if pending_choice is None:
+                DISPLAYSURF.blit(CLEARCHOOSE_SURF, CLEARCHOOSE_RECT)    # clear 'pick a ringed spot' text
             if CLEAR_ALREADY_ROLLED_SURF and ALREADY_ROLLED_RECT:       # clear 'already rolled' text
                 DISPLAYSURF.blit(CLEAR_ALREADY_ROLLED_SURF, ALREADY_ROLLED_RECT)
 
@@ -382,6 +388,16 @@ async def run():
                         player_start_occupied = get_player_start_occupied(game, current_player)
                         player_end = get_player_end(game, current_player)
 
+                        if not game.get_valid_moves(current_player, moves):
+                            # No marble can move (e.g. only marble is in the center
+                            # and the roll isn't a 1) - pass instead of waiting forever
+                            await displayStatus(TURNOVER_SURF, TURNOVER_RECT)
+                            current_player = next_player(current_player)
+                            has_rolled = False
+                            drawCurrentPlayerIndicator()
+                            waitingForInput = False
+                            break
+
                         if ((player_start_occupied == True) and ((len(player_home) >= 0) and (len(player_home) < 3))): # if marble on start & 1 or more marbles in home
                             # display option to choose marble to move....
                             await displayStatus(OPTION_SURF, OPTION_RECT)
@@ -395,7 +411,7 @@ async def run():
                             set_player_end(game, current_player, player_start) # set end of turn locator
                             player_marbles = get_player_marbles(game, current_player)
                             player_home = get_player_home(game, current_player)
-                            player_marbles[len(player_home)] = player_start
+                            player_marbles[start_slot(player_marbles, player_home)] = player_start
                             print(f'Player {current_player} marbles tracking: {player_marbles}')
                             set_player_start_occupied(game, current_player, True)
                             # Switch to next player after moving out
@@ -419,8 +435,15 @@ async def run():
                             break
 
                         elif ((player_start_occupied == False) and (moves not in (1, 6)) and (len(player_home) == 3)):
-                            if (isValidMoveForPlayer(moves, player_marbles, player_end, game, current_player) == True):
-                                player_marbles, new_end, gameWon, winner = await animatePlayerMoveGeneric(moves, player_marbles, player_end, game, current_player)
+                            # Only one marble out: move it automatically, unless it has a
+                            # shortcut choice to make (then wait for clicks).
+                            only_marble = [m for m in player_marbles if m and m != (None, None)][0]
+                            if len(game.get_move_options(current_player, player_marbles.index(only_marble), moves)) > 1:
+                                await displayStatus(OPTION_SURF, OPTION_RECT)
+                                waitingForInput = True
+                                break
+                            if (isValidMoveForPlayer(moves, player_marbles, only_marble, game, current_player) == True):
+                                player_marbles, new_end, gameWon, winner = await animatePlayerMoveGeneric(moves, player_marbles, only_marble, game, current_player)
                                 set_player_end(game, current_player, new_end)
                                 # Switch to next player after move
                                 current_player = next_player(current_player)
@@ -475,6 +498,36 @@ async def run():
                     player_home = get_player_home(game, current_player)
                     player_start_occupied = get_player_start_occupied(game, current_player)
 
+                    # Shortcuts: a marble with more than one route (star holes,
+                    # center hole) asks the player to click where it should go.
+                    chosen_destination = None
+                    if pending_choice is not None:
+                        if clickedPos in pending_choice['destinations']:
+                            chosen_destination = clickedPos
+                            clickedPos = pending_choice['marble_pos']
+                            clearChoiceHighlights(pending_choice['destinations'], game)
+                            pending_choice = None
+                            DISPLAYSURF.blit(CLEARCHOOSE_SURF, CLEARCHOOSE_RECT)
+                        elif clickedPos in player_marbles:
+                            # Clicked a marble instead: drop the open choice
+                            clearChoiceHighlights(pending_choice['destinations'], game)
+                            reselect = clickedPos != pending_choice['marble_pos']
+                            pending_choice = None
+                            DISPLAYSURF.blit(CLEARCHOOSE_SURF, CLEARCHOOSE_RECT)
+                            if not reselect:
+                                continue
+                        else:
+                            continue  # keep waiting for a ringed spot
+                    if waitingForInput and chosen_destination is None and clickedPos in player_marbles:
+                        options = game.get_move_options(current_player, player_marbles.index(clickedPos), moves)
+                        if len(options) > 1:
+                            pending_choice = {'marble_pos': clickedPos,
+                                              'destinations': [o['destination'] for o in options]}
+                            showChoiceHighlights(pending_choice['destinations'])
+                            DISPLAYSURF.blit(CHOOSE_SURF, CHOOSE_RECT)
+                            pygame.display.update()
+                            continue
+
                     # Start can be occupied by 1 marble and another marble elsewhere
                     # so a user can click on a non start marble & then we don't reset startOccupied
                     # or a user can click on a start marble and thus reset start
@@ -484,7 +537,7 @@ async def run():
                             if (isValidMoveForPlayer(moves, player_marbles, clickedPos, game, current_player) == True):
                                 set_player_end(game, current_player, clickedPos)
                                 print(f'Player {current_player} END is now: {clickedPos}')
-                                player_marbles, new_end, gameWon, winner = await animatePlayerMoveGeneric(moves, player_marbles, clickedPos, game, current_player)
+                                player_marbles, new_end, gameWon, winner = await animatePlayerMoveGeneric(moves, player_marbles, clickedPos, game, current_player, chosen_destination)
                                 set_player_end(game, current_player, new_end)
                                 set_player_start_occupied(game, current_player, False)
                                 waitingForInput = False
@@ -501,7 +554,7 @@ async def run():
                             if (isValidMoveForPlayer(moves, player_marbles, clickedPos, game, current_player) == True):
                                 set_player_end(game, current_player, clickedPos)
                                 print(f'Player {current_player} END is now: {clickedPos}')
-                                player_marbles, new_end, gameWon, winner = await animatePlayerMoveGeneric(moves, player_marbles, clickedPos, game, current_player)
+                                player_marbles, new_end, gameWon, winner = await animatePlayerMoveGeneric(moves, player_marbles, clickedPos, game, current_player, chosen_destination)
                                 set_player_end(game, current_player, new_end)
                                 set_player_start_occupied(game, current_player, True)  # don't reset, we didn't move start marble
                                 waitingForInput = False
@@ -523,7 +576,7 @@ async def run():
                         if clickedPos in playerFinalHome and clickedPos in player_marbles:
                             if (isValidMoveForPlayer(moves, player_marbles, clickedPos, game, current_player) == True):
                                 set_player_end(game, current_player, clickedPos)
-                                player_marbles, new_end, gameWon, winner = await animatePlayerMoveGeneric(moves, player_marbles, clickedPos, game, current_player)
+                                player_marbles, new_end, gameWon, winner = await animatePlayerMoveGeneric(moves, player_marbles, clickedPos, game, current_player, chosen_destination)
                                 set_player_end(game, current_player, new_end)
                                 waitingForInput = False
                                 # Switch to next player
@@ -545,7 +598,7 @@ async def run():
                                 set_player_end(game, current_player, player_start)
                                 player_marbles = get_player_marbles(game, current_player)
                                 player_home = get_player_home(game, current_player)
-                                player_marbles[len(player_home)] = player_start
+                                player_marbles[start_slot(player_marbles, player_home)] = player_start
                                 print(f'Player {current_player} marbles tracking: {player_marbles}')
                                 set_player_start_occupied(game, current_player, True)
                                 waitingForInput = False
@@ -563,7 +616,7 @@ async def run():
                                 print(f"DEBUG: {clickedPos} is not in player {current_player}'s marbles, ignoring click")
                             elif (isValidMoveForPlayer(moves, player_marbles, clickedPos, game, current_player) == True):
                                 set_player_end(game, current_player, clickedPos)
-                                player_marbles, new_end, gameWon, winner = await animatePlayerMoveGeneric(moves, player_marbles, clickedPos, game, current_player)
+                                player_marbles, new_end, gameWon, winner = await animatePlayerMoveGeneric(moves, player_marbles, clickedPos, game, current_player, chosen_destination)
                                 set_player_end(game, current_player, new_end)
                                 waitingForInput = False
                                 # Switch to next player
@@ -760,40 +813,73 @@ async def animateAggravation(victim_player, from_pos, game):
         drawPlayerBox(victim_color, home_pos)
 
 
-async def animatePlayerMoveGeneric(moves, player_marbles, marble_pos, game, player):
+def choose_move_option(options, destination=None):
+    """Pick the engine move option for a destination (None = normal track move,
+    or the only option when there is just one)."""
+    if destination is not None:
+        return next((o for o in options if o['destination'] == destination), None)
+    track = [o for o in options if o['route'] == ROUTE_TRACK]
+    if track:
+        return track[0]
+    return options[0] if len(options) == 1 else None
+
+
+def start_slot(player_marbles, player_home):
+    """Marble slot for a marble leaving base: len(home) as before, unless that
+    slot still holds a marble on the board (after an aggravation)."""
+    free = [i for i, m in enumerate(player_marbles) if m is None or m == (None, None)]
+    return len(player_home) if len(player_home) in free else free[-1]
+
+
+def redrawSpot(pos, game):
+    """Redraw one board spot and whatever marble sits on it."""
+    drawBoardBox(pos)
+    occupant = game.find_marble_at_position(pos)
+    if occupant:
+        drawPlayerBox(PLAYER_COLORS[occupant[0]], pos)
+
+
+def showChoiceHighlights(destinations):
+    """Ring every spot the selected marble could move to."""
+    for pos in destinations:
+        left, top = leftTopCoordsOfBox(pos[0], pos[1])
+        pygame.draw.circle(DISPLAYSURF, YELLOW, (left+5, top+5), 8, 2)
+    pygame.display.update()
+
+
+def clearChoiceHighlights(destinations, game):
+    for pos in destinations:
+        redrawSpot(pos, game)
+
+
+async def animatePlayerMoveGeneric(moves, player_marbles, marble_pos, game, player, destination=None):
     """
-    Animate any player's marble movement using game engine for position calculations.
+    Animate a marble along the route the game engine picked (normal track,
+    star-hole shortcut or center hole), then apply it with game.execute_move(),
+    which handles aggravation, final home and the start flag.
+    destination selects one of game.get_move_options(); None = normal move.
     Returns (player_marbles, new_pos, won, winner) where won is True if any player won.
     """
-    homeStretch = PLAYER_HOME_STRETCHES[player]
-    finalHome = PLAYER_FINAL_HOMES[player]
     player_color = PLAYER_COLORS[player]
-    
-    inFinalHome = marble_pos in finalHome
+    marble_idx = player_marbles.index(marble_pos)
+    option = choose_move_option(game.get_move_options(player, marble_idx, moves), destination)
+    if option is None:
+        print(f'Warning: no move for player {player} marble at {marble_pos} (roll {moves}, destination {destination})')
+        return player_marbles, marble_pos, False, None
+
     current_pos = marble_pos
     old_pos = marble_pos
-    
-    for move in range(moves):
-        # Use game engine methods for position calculation
-        if inFinalHome or current_pos in homeStretch:
-            coords = game.get_next_home_position(player, current_pos[0], current_pos[1])
-            inFinalHome = coords in finalHome
-        else:
-            coords = game.get_next_position(current_pos[0], current_pos[1])
-            if coords in homeStretch:
-                inFinalHome = False
-        
+
+    for move, coords in enumerate(option['path']):
         print(f'Player {player} move {move} to {coords}')
         drawPlayerBox(player_color, coords)
         await asyncio.sleep(SIMSPEED / 1000.0)  # Convert ms to seconds for async sleep
-        
+
         # Check if we are jumping over another marble (and not just leaving our start)
         occupant = game.find_marble_at_position(current_pos)
         if occupant and current_pos != old_pos:
             # We are jumping over someone - redraw them
-            # First clear the spot (removes moving marble artifact)
             drawBoardBox(current_pos)
-            # Then redraw the occupant
             occ_player, _ = occupant
             drawPlayerBox(PLAYER_COLORS[occ_player], current_pos)
         else:
@@ -801,35 +887,20 @@ async def animatePlayerMoveGeneric(moves, player_marbles, marble_pos, game, play
             drawBoardBox(current_pos)
 
         current_pos = coords
-        print(f'Player {player} marbles tracking (moving to): {coords}')
 
-    # Check for aggravation BEFORE updating marble position
-    # This is critical - we need to find opponent marble at destination before we overwrite it
-    final_pos = current_pos
-    if final_pos not in finalHome:  # Can't aggravate in safe zone
-        opponent = game.find_marble_at_position(final_pos)
-        if opponent is not None and opponent[0] != player:
-            opp_player, opp_marble_idx = opponent
-            # Send opponent marble home using game engine
-            opp_old_pos = game.send_marble_home(opp_player, opp_marble_idx)
-            
-            # Visual feedback - flash aggravation message
-            await displayAggravationMessage(player, opp_player)
-            
-            # Animate opponent marble returning to home
-            await animateAggravation(opp_player, opp_old_pos, game)
-            
-            # Redraw aggressor marble at the position (it was cleared by animateAggravation)
-            drawPlayerBox(player_color, final_pos)
-            
-            print(f'AGGRAVATION! Player {player} sent Player {opp_player} marble back to home from {opp_old_pos}')
-    
-    # NOW update the current player's marble position in game state
-    try:
-        player_marbles[player_marbles.index(old_pos)] = current_pos
-    except ValueError:
-        # Defensive check: avoid ValueError if old_pos is not in the list
-        print(f'Warning: could not find old position {old_pos} in player {player} marbles list {player_marbles}; skipping update.')
+    # Apply the move in the engine (aggravation, final home, start flag)
+    result = game.execute_move(player, marble_idx, moves, destination=option['destination'])
+    if result.get('aggravated_opponent'):
+        info = result['aggravated_info']
+        await displayAggravationMessage(player, info['player'])
+        await animateAggravation(info['player'], info['from_position'], game)
+        # Redraw aggressor marble at the position (it was cleared by animateAggravation)
+        drawPlayerBox(player_color, current_pos)
+        print(f"AGGRAVATION! Player {player} sent Player {info['player']} marble back to home from {info['from_position']}")
+    if result.get('route') and result['route'] != ROUTE_TRACK:
+        print(f"Player {player} took the {result['route']} route to {current_pos}")
+
+    player_marbles = get_player_marbles(game, player)
     print(f'Player {player} marbles tracking: {player_marbles}')
 
     # Check for win condition
@@ -837,7 +908,7 @@ async def animatePlayerMoveGeneric(moves, player_marbles, marble_pos, game, play
     winner = player if won else None
     if won:
         print(f'PLAYER {player} WINS!')
-    
+
     return player_marbles, current_pos, won, winner
 
 
@@ -866,6 +937,8 @@ def drawBoard():
               # Draw a small box representing a game board spot
 
               pygame.draw.rect(DISPLAYSURF, BOXCOLOR, (left, top, BOXSIZE, BOXSIZE))
+              if (boxx, boxy) in STAR_HOLES or (boxx, boxy) == CENTER_HOLE:
+                  pygame.draw.rect(DISPLAYSURF, YELLOW, (left-2, top-2, BOXSIZE+4, BOXSIZE+4), 2)
 
     DISPLAYSURF.blit(ROLL_SURF, ROLL_RECT)
     DISPLAYSURF.blit(ROLL1_SURF, ROLL1_RECT)
@@ -933,7 +1006,11 @@ def makeText(text, color, bgcolor, top, left):
 def drawBoardBox(coords):
     # draw board box at coordinates x,y
     left, top = leftTopCoordsOfBox(coords[0],coords[1]) # move to 3rd spot (x==moves) on board and leave it there
+    pygame.draw.rect(DISPLAYSURF, BGCOLOR, (left-3, top-3, BOXSIZE+6, BOXSIZE+6))
     pygame.draw.rect(DISPLAYSURF, BOXCOLOR, (left, top, BOXSIZE, BOXSIZE))
+    if tuple(coords) in STAR_HOLES or tuple(coords) == CENTER_HOLE:
+        # Gold frame marks the star-hole and center-hole shortcuts
+        pygame.draw.rect(DISPLAYSURF, YELLOW, (left-2, top-2, BOXSIZE+4, BOXSIZE+4), 2)
     pygame.display.update()
 
 def drawPlayerBox(playerColor, coords, highlight=False):
