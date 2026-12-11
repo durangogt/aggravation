@@ -25,7 +25,7 @@ jobs:
           python-version: '3.12'
       
       - name: Install Pygbag
-        run: pip install pygbag
+        run: pip install pygbag==0.9.2  # 0.9.3 changed the template and does not load pygame for this game
       
       - name: Build Web Version
         run: |
@@ -54,7 +54,7 @@ jobs:
           python-version: '3.12'
       
       - name: Install Pygbag
-        run: pip install pygbag
+        run: pip install pygbag==0.9.2  # 0.9.3 changed the template and does not load pygame for this game
       
       - name: Build Web Version
         run: |

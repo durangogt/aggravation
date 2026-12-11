@@ -37,7 +37,7 @@ Aggravation is a classic marble race board game where players compete to move al
 - ✅ Marble movement animation
 - ✅ Star hole and center hole shortcuts
 - ✅ Home zone safe spots
-- ✅ Home stretch logic working with win detection for Player 1
+- ✅ Home stretch logic and win detection for all 4 players
 - ✅ Interactive GUI built with pygame
 - ✅ All game assets included
 
@@ -163,15 +163,20 @@ Be the first player to move all four marbles from home, around the board, and ba
 
 ### Advanced: Shortcuts
 
+Star holes are the four outer corners of the cross, framed in gold: (11,1), (29,6), (19,15), (1,10). The center hole is (15,8).
+
 **Star Hole Shortcut**:
 - Land exactly on a star hole (★)
-- On your next turn, move clockwise around star holes
-- Exit at any star hole toward your home base
+- On a later turn, you may move clockwise from star to star, each star counting as one space
+- You may leave the stars at any star and use the rest of the roll on the normal track
+- You can't ride past your own home star (the corner just before your home stretch); from there you head home
 
 **Center Hole Shortcut**:
-- Land exactly in the center hole (one space beyond a star hole)
-- Roll exactly 1 to exit to any star hole
-- Fastest route to home, but risky!
+- The center counts as one space beyond any star hole, so a move that is on a star with exactly 1 step left may end in the center
+- Roll exactly 1 to leave the center for any star hole
+- Fastest route to home, but risky: you can be aggravated there, and any other roll leaves you stuck
+
+When a marble has more than one route, the game rings the spots it can reach in yellow; click the one you want. A turn with no legal move passes automatically.
 
 ### Decision Tables
 
