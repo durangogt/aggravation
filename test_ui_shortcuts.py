@@ -59,6 +59,15 @@ def play(request, monkeypatch):
                 return next(roll_iter)
             monkeypatch.setattr(ui, 'displayDice', dice)
 
+        real_make_text = ui.makeText
+
+        def recording_make_text(text, color, bgcolor, top, left):
+            made = real_make_text(text, color, bgcolor, top, left)
+            if text == 'Pick a ringed spot to move to' and color == ui.TEXTCOLOR:
+                ui._test_choose_prompt = made
+            return made
+        monkeypatch.setattr(ui, 'makeText', recording_make_text)
+
         steps = iter(clicks)
 
         def fake_get(*args, **kwargs):
@@ -67,6 +76,11 @@ def play(request, monkeypatch):
             target = next(steps, None)
             if target is None:
                 raise SystemExit
+            if callable(target):
+                target(ui)
+                return []
+            if target == 'motion':
+                return [pygame.event.Event(pygame.MOUSEMOTION, pos=(1, 1), rel=(0, 0), buttons=(0, 0, 0))]
             if target == 'roll':
                 pos = ui.ROLL_RECT.center
             else:
@@ -98,6 +112,23 @@ def test_pick_normal_track(play):
 
 def test_click_elsewhere_keeps_choice_open(play):
     game = play(['roll', (29, 6), (5, 6), (19, 15)], [1], {1: [(29, 6)]})
+    assert (19, 15) in game.p1_marbles
+
+
+def test_choice_prompt_survives_mouse_motion(play):
+    """Moving the mouse while a choice is open must not erase the prompt."""
+    seen = []
+
+    def check_prompt(ui):
+        surf, rect = ui._test_choose_prompt
+        shown = [ui.DISPLAYSURF.get_at((rect.left + x, rect.top + y))
+                 for x in range(rect.width) for y in range(rect.height)]
+        wanted = [surf.get_at((x, y))
+                  for x in range(rect.width) for y in range(rect.height)]
+        seen.append(shown == wanted)
+
+    game = play(['roll', (29, 6), 'motion', check_prompt, (19, 15)], [1], {1: [(29, 6)]})
+    assert seen == [True]
     assert (19, 15) in game.p1_marbles
 
 

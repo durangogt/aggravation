@@ -446,10 +446,12 @@ def main():
             DISPLAYSURF.blit(CLEARERROR_SURF, CLEARERROR_RECT)          # clear 'invalid choice' text
             DISPLAYSURF.blit(CLEARTURNOVER_SURF, CLEARTURNOVER_RECT)    # clear 'TURN OVER' text
             DISPLAYSURF.blit(CLEARERROR2_SURF, CLEARERROR2_RECT)        # clear 'no marbles home' text
-            if pending_choice is None:
-                DISPLAYSURF.blit(CLEARCHOOSE_SURF, CLEARCHOOSE_RECT)    # clear 'pick a ringed spot' text
             if CLEAR_ALREADY_ROLLED_SURF and ALREADY_ROLLED_RECT:       # clear 'already rolled' text
                 DISPLAYSURF.blit(CLEAR_ALREADY_ROLLED_SURF, ALREADY_ROLLED_RECT)
+            if pending_choice is None:
+                DISPLAYSURF.blit(CLEARCHOOSE_SURF, CLEARCHOOSE_RECT)    # clear 'pick a ringed spot' text
+            else:
+                DISPLAYSURF.blit(CHOOSE_SURF, CHOOSE_RECT)              # the clears above share its spot, so redraw the prompt
 
             pygame.display.update()                                     # update screen with invisible text
             if event.type == MOUSEBUTTONUP:
